@@ -52,11 +52,9 @@ button, input { font: inherit; color: inherit; }
 /* Character picker: arrows on each side of the character, one column per side. */
 .avatar-picker { display: flex; align-items: center; justify-content: center; gap: 10px; margin: 12px 0 14px; padding: 12px; border: 3px solid var(--ink); border-radius: 12px; position: relative; background: #fff3c4; }
 .avatar-arrows { display: grid; gap: 6px; }
-.btn.ghost { background: transparent; box-shadow: none; border-style: dashed; }
-.btn.ghost:hover { background: var(--white); box-shadow: 3px 3px 0 var(--ink); }
+.btn.accent { background: #ff8a3d; }
 .cta-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .cta-row .btn.big { width: 100%; font-size: 1.05rem; }
-.solo-hint { margin: 0; text-align: center; font-size: .85rem; color: var(--ink-soft); }
 .divider { margin: 4px 0; }
 .avatar.preview { width: 96px; height: 96px; font-size: 2.2rem; animation: bob 2.2s ease-in-out infinite; }
 @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
