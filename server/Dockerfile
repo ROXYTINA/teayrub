@@ -1,4 +1,4 @@
-# Build from the repo root:  docker build -f server/Dockerfile -t clouddraw .
+# Build from the repo root:  docker build -f server/Dockerfile -t teayrub .
 FROM node:20-alpine
 WORKDIR /app/server
 COPY server/package.json ./

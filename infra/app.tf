@@ -202,7 +202,7 @@ resource "aws_appautoscaling_policy" "connections" {
     scale_in_cooldown  = 300
     customized_metric_specification {
       metric_name = "ConnectionsPerTask"
-      namespace   = "CloudDraw"
+      namespace   = "TeayRub"
       statistic   = "Average"
       dimensions {
         name  = "Service"
@@ -222,7 +222,7 @@ resource "aws_cloudwatch_dashboard" "main" {
         properties = {
           title  = "WebSocket connections per task (scaling metric)"
           region = var.region, stat = "Average", period = 60
-          metrics = [["CloudDraw", "ConnectionsPerTask", "Service", var.project]]
+          metrics = [["TeayRub", "ConnectionsPerTask", "Service", var.project]]
         }
       },
       {

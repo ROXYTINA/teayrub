@@ -1,4 +1,4 @@
-// CloudDraw client: plain ES modules, no build step.
+// TeayRub client: plain ES modules, no build step.
 const $ = (s) => document.querySelector(s);
 const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
 const COLORS = ['#23224d', '#7d7d96', '#ff4f8b', '#ff8a3d', '#ffd43b', '#2fd6a0', '#27b5e8', '#3f6fe0', '#6b5bff', '#a8672f'];

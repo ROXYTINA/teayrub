@@ -6,7 +6,7 @@ resource "aws_elasticache_subnet_group" "redis" {
 
 resource "aws_elasticache_replication_group" "redis" {
   replication_group_id       = "${var.project}-redis"
-  description                = "CloudDraw game state + Pub/Sub"
+  description                = "TeayRub game state + Pub/Sub"
   engine                     = "redis"
   engine_version             = "7.1"
   node_type                  = "cache.t4g.micro"

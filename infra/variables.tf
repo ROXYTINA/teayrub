@@ -5,7 +5,7 @@ variable "region" {
 
 variable "project" {
   type    = string
-  default = "clouddraw"
+  default = "teayrub"
 }
 
 variable "vpc_cidr" {

@@ -1,5 +1,5 @@
 // Publishes the custom metric the auto-scaling policy tracks:
-//   CloudDraw/ConnectionsPerTask  (Average across tasks == "connections per task")
+//   TeayRub/ConnectionsPerTask  (Average across tasks == "connections per task")
 import { config } from './config.js';
 import { stats } from './ws.js';
 
@@ -16,7 +16,7 @@ export function startMetrics() {
       }
       const Dimensions = [{ Name: 'Service', Value: config.serviceName }];
       await cw.client.send(new cw.Put({
-        Namespace: 'CloudDraw',
+        Namespace: 'TeayRub',
         MetricData: [
           { MetricName: 'ConnectionsPerTask', Dimensions, Value: connections, Unit: 'Count' },
           { MetricName: 'RoomsPerTask', Dimensions, Value: rooms, Unit: 'Count' },

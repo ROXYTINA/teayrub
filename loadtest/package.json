@@ -1,5 +1,5 @@
 {
-  "name": "clouddraw-loadtest",
+  "name": "teayrub-loadtest",
   "private": true,
   "type": "module",
   "dependencies": { "ws": "^8.18.0" }

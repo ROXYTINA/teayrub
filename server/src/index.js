@@ -37,7 +37,7 @@ attachWs(server);
 startMetrics();
 
 server.listen(config.port, () => {
-  console.log(`[clouddraw] task=${config.taskId} az=${config.az} listening on :${config.port}`);
+  console.log(`[teayrub] task=${config.taskId} az=${config.az} listening on :${config.port}`);
 });
 
 // Graceful shutdown (ECS sends SIGTERM on scale-in / deploy): close sockets with 1012 so

@@ -1,4 +1,4 @@
-// Usage: USE_DYNAMO=true TABLE_PREFIX=clouddraw AWS_REGION=ap-southeast-1 npm run seed-words
+// Usage: USE_DYNAMO=true TABLE_PREFIX=teayrub AWS_REGION=ap-southeast-1 npm run seed-words
 import fs from 'node:fs';
 import { config } from '../src/config.js';
 import { ddb, T } from '../src/store.js';

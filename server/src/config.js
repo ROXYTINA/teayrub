@@ -11,12 +11,12 @@ export const config = {
   taskId: env.TASK_ID || os.hostname(),
   az: env.AZ || 'local', // overwritten at startup from ECS metadata when running on Fargate
   region: env.AWS_REGION || 'ap-southeast-1',
-  serviceName: env.SERVICE_NAME || 'clouddraw',
+  serviceName: env.SERVICE_NAME || 'teayrub',
   useDynamo: env.USE_DYNAMO === 'true',
-  tablePrefix: env.TABLE_PREFIX || 'clouddraw',
+  tablePrefix: env.TABLE_PREFIX || 'teayrub',
   s3Bucket: env.S3_BUCKET || '',
   cwMetrics: env.CW_METRICS === 'true',
-  dataDir: env.DATA_DIR || path.join(os.tmpdir(), 'clouddraw'),
+  dataDir: env.DATA_DIR || path.join(os.tmpdir(), 'teayrub'),
   webDir: env.WEB_DIR || path.resolve(here, '../../web'),
   roomTtlSec: 6 * 3600,
   game: {
