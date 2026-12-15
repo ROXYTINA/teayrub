@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="514" viewBox="0 0 960 514" role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif" fill="#17294a">
+  <title id="title">TeayRub gallery upload and indexing</title>
+  <desc id="desc">ECS signs the browser upload. S3 sends PUT events to Lambda. Only the assigned writer, Lambda or the confirmation endpoint, commits a marker and a gallery item together. Failed Lambda events can be replayed from a planned SQS destination.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#466482"/>
+    </marker>
+  </defs>
+  <rect width="960" height="514" fill="#fff"/>
+  <text x="32" y="40" font-size="24" font-weight="700">TeayRub  /  Gallery uploads</text>
+  <text x="32" y="67" font-size="16">ECS checks the drawer and successful guess in Redis, then signs the upload and its writer.</text>
+
+  <g fill="#eef3fa" stroke="#9aafc9">
+    <rect x="32" y="92" width="224" height="94" rx="10"/>
+    <rect x="368" y="92" width="224" height="94" rx="10"/>
+    <rect x="704" y="92" width="224" height="94" rx="10" fill="#e4f7f2" stroke="#439986"/>
+    <rect x="32" y="256" width="224" height="100" rx="10"/>
+    <rect x="368" y="256" width="560" height="100" rx="10" fill="#17294a" stroke="#17294a"/>
+    <rect x="32" y="416" width="896" height="72" rx="10" fill="#fff8e9" stroke="#a87826" stroke-dasharray="6 4"/>
+  </g>
+  <g text-anchor="middle" font-size="18" font-weight="700">
+    <text x="144" y="121">Browser</text>
+    <text x="480" y="121">S3 artwork bucket</text>
+    <text x="816" y="121">Gallery Lambda</text>
+    <text x="144" y="287">ECS confirmation</text>
+    <text x="648" y="287" fill="#fff">DynamoDB  /  One transaction, two conditional puts</text>
+  </g>
+  <g text-anchor="middle" font-size="15">
+    <text x="144" y="147">Presigned URL</text>
+    <text x="144" y="167">and signed headers</text>
+    <text x="480" y="147">artwork/*.png</text>
+    <text x="480" y="167">Create only</text>
+    <text x="816" y="147">Check writer, metadata</text>
+    <text x="816" y="167">and PNG signature</text>
+    <text x="144" y="314">Default AWS path</text>
+    <text x="144" y="335">Uses Redis metadata</text>
+    <text x="648" y="314" fill="#fff">Marker  ·  pk = artwork#&lt;key&gt;, ts = 0</text>
+    <text x="648" y="335" fill="#fff">Gallery  ·  pk = gallery, ts = milliseconds with collision retries</text>
+  </g>
+  <g stroke="#466482" stroke-width="2" fill="none" marker-end="url(#arrow)">
+    <path d="M256 139H364"/>
+    <path d="M592 139H700"/>
+    <path d="M144 186V252"/>
+    <path d="M256 306H364"/>
+    <path d="M816 186V252"/>
+    <path d="M928 139H945V452H932" stroke-dasharray="6 4"/>
+  </g>
+  <g font-size="14" fill="#334e6a">
+    <text x="312" y="130" text-anchor="middle">PUT PNG</text>
+    <text x="648" y="130" text-anchor="middle">PUT event</text>
+    <text x="156" y="215">writer = server</text>
+    <text x="156" y="234">Confirm after PUT</text>
+    <text x="804" y="215" text-anchor="end">writer = lambda</text>
+    <text x="804" y="234" text-anchor="end">Use S3 event time</text>
+    <text x="312" y="297" text-anchor="middle">Write</text>
+  </g>
+  <text x="648" y="386" font-size="16" text-anchor="middle">Existing marker → successful no-op. Occupied time → try the next millisecond.</text>
+  <text x="52" y="445" font-size="16" font-weight="700" fill="#744909">Planned recovery  /  Amazon SQS</text>
+  <text x="52" y="469" font-size="15">After Lambda retries are exhausted, investigate the failure and replay the original S3 event.</text>
+</svg>
