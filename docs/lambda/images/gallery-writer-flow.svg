@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="300" viewBox="0 0 980 300" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#23224d"/>
+    </marker>
+  </defs>
+  <rect width="980" height="300" fill="#ffffff"/>
+  <text x="490" y="34" text-anchor="middle" font-size="20" font-weight="700" fill="#23224d">Gallery writer: event flow</text>
+
+  <!-- Step 1: browser uploads -->
+  <rect x="30" y="100" width="170" height="90" rx="10" fill="#7d8998"/>
+  <text x="115" y="140" text-anchor="middle" font-size="14" font-weight="700" fill="#ffffff">Browser</text>
+  <text x="115" y="160" text-anchor="middle" font-size="12" fill="#ffffff">uploads the PNG</text>
+
+  <!-- Step 2: S3 artwork bucket emits an event -->
+  <rect x="265" y="100" width="170" height="90" rx="10" fill="#7aa116"/>
+  <text x="350" y="140" text-anchor="middle" font-size="14" font-weight="700" fill="#ffffff">S3 artwork bucket</text>
+  <text x="350" y="160" text-anchor="middle" font-size="12" fill="#ffffff">ObjectCreated event</text>
+
+  <!-- Step 3: Lambda reads metadata and writes -->
+  <rect x="500" y="100" width="170" height="90" rx="10" fill="#ed7100"/>
+  <text x="585" y="140" text-anchor="middle" font-size="14" font-weight="700" fill="#ffffff">Lambda: gallery-writer</text>
+  <text x="585" y="160" text-anchor="middle" font-size="12" fill="#ffffff">reads metadata, writes item</text>
+
+  <!-- Step 4: DynamoDB gallery table -->
+  <rect x="735" y="100" width="200" height="90" rx="10" fill="#c925d1"/>
+  <text x="835" y="140" text-anchor="middle" font-size="14" font-weight="700" fill="#ffffff">DynamoDB gallery</text>
+  <text x="835" y="160" text-anchor="middle" font-size="12" fill="#ffffff">pk = gallery, ts = time</text>
+
+  <!-- Arrows -->
+  <line x1="200" y1="145" x2="262" y2="145" stroke="#23224d" stroke-width="2" marker-end="url(#a)"/>
+  <text x="231" y="136" text-anchor="middle" font-size="11" fill="#23224d">PUT</text>
+  <line x1="435" y1="145" x2="497" y2="145" stroke="#23224d" stroke-width="2" marker-end="url(#a)"/>
+  <text x="466" y="136" text-anchor="middle" font-size="11" fill="#23224d">event</text>
+  <line x1="670" y1="145" x2="732" y2="145" stroke="#23224d" stroke-width="2" marker-end="url(#a)"/>
+  <text x="701" y="136" text-anchor="middle" font-size="11" fill="#23224d">PutItem</text>
+
+  <text x="490" y="250" text-anchor="middle" font-size="13" fill="#5a5545">The game server only issues the upload link. Lambda does the gallery write, so no server work is needed after the upload.</text>
+</svg>
