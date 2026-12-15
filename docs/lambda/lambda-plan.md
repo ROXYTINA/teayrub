@@ -20,6 +20,8 @@ Players can continue to the next turn while the gallery updates. S3 confirms tha
 
 ### Upload and ownership
 
+The server stores a new UUID in the Redis room hash when a match starts. Redis rechecks the match, turn and upload eligibility atomically with `SET art:once:<code>:<matchId>:<turn> 1 EX 3600 NX`. This limits each turn to one upload link even when several ECS tasks receive requests. Returning to the lobby clears the UUID. The next match can reuse turn zero while earlier reservations expire naturally. Separately, the DynamoDB marker prevents repeated S3 events for one object from creating duplicate gallery records.
+
 [Express](../../server/src/api.js) checks the drawer, ended round, successful guess and one-link-per-turn rule in Redis. It signs a five-minute S3 PUT with `image/png`, `If-None-Match: *` to prevent replacement, and these metadata headers.
 
 | S3 metadata | Signed value |
@@ -77,13 +79,18 @@ Run from the repository root with the server dependencies installed.
 | Command | Result |
 | :--- | :--- |
 | `python -B -m unittest discover -s lambda/gallery-writer/tests -v` | 17 passed on Python 3.13 |
-| `node --test server/tests/artwork.test.js` | 8 passed on Node 24 |
+| `node --test server/tests/artwork.test.js` | 13 passed on Node 24 |
+| `node --test server/tests/match.test.js` | 1 passed on Node 24 with simulated Redis |
+
+For a live lifecycle and reservation check, set `TEST_REDIS_PORT` to the port of an empty, disposable local Redis instance before running the match test. It writes test rooms, reservations and match history.
 
 The tests use simulated AWS storage and Redis, real Express routes and offline AWS signing with dummy credentials. They cover concurrent duplicates, collisions, missing cancellation reasons, partial replay, invalid uploads, Khmer text, authorization, confirmation failures and rollback. Edge also passed three mocked browser upload checks for server, Lambda and legacy responses.
 
 ## 3. Open points
 
 ### Deployment and rollback
+
+For the reservation change, pause new match starts across all tasks, including existing WebSocket connections. Drain and replace old tasks before resuming starts. Matches already in progress without a UUID keep using `art:once:<code>:<turn>` until they finish. Before reverting to older server code, pause starts and let UUID matches finish. Mixing key formats within a match could issue two links. Changing the gallery flag alone needs no pause.
 
 1. Release the updated frontend and all ECS tasks with `GALLERY_LAMBDA_ENABLED=false`. Retire old server code before enabling Lambda ownership.
 2. Provision the Lambda package, execution role, log group and invocation permission in Terraform. Keep the S3 notification and ECS flag off.

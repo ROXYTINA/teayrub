@@ -64,7 +64,7 @@ beforeEach(() => {
   gallery.length = 0;
   room = { phase: 'ROUND_END', turn: '0', drawerId: playerId, lastGuessed: '1', word };
   redis.hgetall = async (key) => {
-    if (key === 'room:{ABCDE}') return room;
+    if (key === 'room:{ABCDE}' || key === 'room:{FGHIJ}') return { ...room };
     if (key === 'room:{ABCDE}:players') return { [playerId]: JSON.stringify({ name: drawer }) };
     return {};
   };
@@ -72,6 +72,13 @@ beforeEach(() => {
     if (opts.includes('NX') && pending.has(key)) return null;
     pending.set(key, value);
     return 'OK';
+  };
+  redis.reserveArtwork = async (roomKey, key, matchId, turn, artist, ttl) => {
+    assert.equal(ttl, 3600);
+    const current = await redis.hgetall(roomKey);
+    if ((current.matchId || '') !== matchId || current.turn !== turn || current.phase !== 'ROUND_END'
+      || current.drawerId !== artist || !(Number(current.lastGuessed) > 0)) return -1;
+    return (await redis.set(key, 1, 'EX', ttl, 'NX')) ? 1 : 0;
   };
   redis.get = async (key) => pending.get(key);
   redis.del = async (key) => pending.delete(key);
@@ -93,6 +100,57 @@ const presign = async () => {
   return res.json();
 };
 const confirm = (key) => post('confirm', { key, writer: 'server' });
+
+for (const lambda of [false, true]) {
+  test(`turn zero gets a fresh link each match (Lambda enabled: ${lambda})`, async () => {
+    config.galleryLambdaEnabled = lambda;
+    for (const matchId of ['first', 'second', 'third']) {
+      room.matchId = matchId;
+      const upload = await presign();
+      assert.equal(upload.confirmRequired, !lambda);
+      assert.equal((await post('presign', { code, playerId, matchId: 'fake' })).status, 409);
+    }
+    for (const matchId of ['first', 'second', 'third']) {
+      assert.ok(pending.has(`art:once:${code}:${matchId}:0`));
+    }
+  });
+}
+
+test('local reservations isolate rooms and turns and admit one concurrent request', async () => {
+  Object.assign(config, { s3Bucket: '', useDynamo: false });
+  room.matchId = 'shared';
+  const results = await Promise.all(Array.from({ length: 8 }, () => post('presign', { code, playerId })));
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409, 409, 409, 409, 409, 409, 409]);
+  assert.equal((await post('presign', { code: 'FGHIJ', playerId })).status, 200);
+  room.turn = '1';
+  await presign();
+  assert.ok(pending.has('art:once:ABCDE:shared:1'));
+});
+
+test('legacy reservations survive rollout and do not block the next match', async () => {
+  pending.set('art:once:ABCDE:0', 1);
+  assert.equal((await post('presign', { code, playerId, matchId: 'fake' })).status, 409);
+  room.turn = '1';
+  await presign();
+  assert.ok(pending.has('art:once:ABCDE:1'));
+  room.matchId = 'new';
+  room.turn = '0';
+  await presign();
+  assert.ok(pending.has('art:once:ABCDE:0'));
+});
+
+test('a match or turn change during presign consumes no reservation', async () => {
+  room.matchId = 'old';
+  const reserve = redis.reserveArtwork;
+  for (const change of [{ matchId: 'new' }, { turn: '1' }]) {
+    redis.reserveArtwork = (...args) => {
+      Object.assign(room, change);
+      return reserve(...args);
+    };
+    assert.equal((await post('presign', { code, playerId })).status, 403);
+    assert.equal(pending.size, 0);
+  }
+});
 
 test('signs the exact browser headers, trusted Khmer values and create-only PUT for 300 seconds', async () => {
   config.galleryLambdaEnabled = true;

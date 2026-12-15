@@ -162,7 +162,7 @@ export async function handleStart(code) {
   if (!(await redis.casPhase(K.room(code), 'LOBBY', 'PREP'))) return; // someone else already started
   const m = redis.multi().del(K.scores(code), K.used(code))
     .zadd(K.scores(code), ...ids.flatMap((id) => [0, id]))
-    .hset(K.room(code), { order: JSON.stringify(shuffle(ids)), rounds: G.rounds });
+    .hset(K.room(code), { matchId: crypto.randomUUID(), order: JSON.stringify(shuffle(ids)), rounds: G.rounds });
   await m.exec();
   await beginTurn(code, 0);
 }
@@ -179,7 +179,7 @@ async function beginTurn(code, turn) {
   const word = pickWord(await redis.smembers(K.used(code)));
   const now = Date.now();
   const fields = {
-    phase: 'DRAWING', turn, drawerId, word, hint: maskWord(word, []), revealed: '',
+    phase: 'DRAWING', turn, drawerId, word, hint: maskWord(word, []), revealed: '', lastGuessed: 0,
     phaseStartedAt: now, phaseEndsAt: now + G.drawMs, drawMs: G.drawMs,
   };
   await redis.multi().del(K.strokes(code), K.guessed(code)).hset(K.room(code), fields).sadd(K.used(code), word).exec();
@@ -216,7 +216,7 @@ async function resetToLobby(code) {
   const m = redis.multi().del(K.strokes(code), K.guessed(code), K.used(code), K.scores(code));
   if (drop.length) m.hdel(K.players(code), ...drop).hdel(K.seen(code), ...drop);
   if (keep.length) m.zadd(K.scores(code), ...keep.flatMap((id) => [0, id]));
-  m.hset(K.room(code), { phase: 'LOBBY', turn: 0 }).hdel(K.room(code), 'order', 'drawerId', 'word', 'hint');
+  m.hset(K.room(code), { phase: 'LOBBY', turn: 0 }).hdel(K.room(code), 'matchId', 'order', 'drawerId', 'word', 'hint');
   await m.exec();
   await publish(code, { t: 'lobby' });
   await broadcastPlayers(code);

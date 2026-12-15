@@ -54,7 +54,13 @@ export function apiRouter() {
     if (room.phase !== 'ROUND_END' || room.drawerId !== playerId || !(Number(room.lastGuessed) > 0)) {
       return res.status(403).json({ error: 'Not eligible to upload artwork' });
     }
-    if (!(await redis.set(`art:once:${code}:${room.turn}`, 1, 'EX', 3600, 'NX'))) {
+    // Matches already running at rollout keep their original reservation keys.
+    const matchId = room.matchId || '';
+    const keyPrefix = matchId ? `art:once:${code}:${matchId}` : `art:once:${code}`;
+    const reserved = await redis.reserveArtwork(game.K.room(code), `${keyPrefix}:${room.turn}`,
+      matchId, room.turn, playerId, 3600);
+    if (reserved === -1) return res.status(403).json({ error: 'Round changed' });
+    if (!reserved) {
       return res.status(409).json({ error: 'Already uploaded' });
     }
     const file = `${code}-${room.turn}-${crypto.randomBytes(4).toString('hex')}.png`;
