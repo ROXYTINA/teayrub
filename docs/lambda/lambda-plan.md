@@ -1,66 +1,100 @@
-# Lambda plan: TeayRub
+# TeayRub gallery writer — Week 10 Lambda report
+
+**Status** — The upload changes and [Python handler](../../lambda/gallery-writer/lambda_function.py) are implemented and tested locally. AWS deployment and end-to-end cloud testing are pending. The server still writes gallery records by default.
 
 ## 1. Events in our app
 
-An event is something that happens in the system, such as a file arriving or a timer firing. A Lambda function runs in response to one event. Our app has these events:
+| Event | Source | Decision |
+| :--- | :--- | :--- |
+| A player uploads a drawing | S3 artwork bucket | **Selected.** Index the drawing in the gallery. |
+| A match ends | Game server and DynamoDB | Consider a DynamoDB Streams consumer later. |
+| A room becomes idle | Redis and game server | Consider scheduled cleanup later. |
+| A solo player waits in the queue | Redis | Keep the existing server polling logic. |
+| CPU or connections per task increase | CloudWatch | Keep ECS Auto Scaling. |
 
-| # | Event | Where it happens | Should Lambda handle it? |
-| :-- | :--- | :--- | :--- |
-| E1 | A drawing is uploaded to the artwork bucket | S3 artwork bucket | **Yes. Chosen for this plan.** |
-| E2 | A match ends and its scores are saved | Game server, DynamoDB `matches` table | Possible later, with DynamoDB Streams |
-| E3 | A room is left empty or idle | Redis, game server | Possible later, on an EventBridge timer |
-| E4 | A solo player waits too long in the queue | Redis queue | No. The game server already handles this |
-| E5 | CPU or connections per task go high | CloudWatch | No. ECS Auto Scaling already handles this |
+Players can continue to the next turn while the gallery updates. S3 confirms that an object arrived, so the browser can close after uploading. The game server still handles timing, scoring and WebSockets.
 
-**Why E1:** it is a real event, it happens once per drawing, and it is a self-contained job: write a gallery record. It also removes work from the game server, and it is a small enough function to build in one sitting.
+## 2. The first function — `gallery-writer`
 
-## 2. The first function: `gallery-writer`
+![Browser upload, S3 notification, selected gallery writer and planned recovery](images/gallery-writer-flow.svg)
 
-**Trigger:** S3 event `s3:ObjectCreated:Put` on the artwork bucket, filtered to the prefix `artwork/` and the suffix `.png`.
+### Upload and ownership
 
-**Input:** the standard S3 event, which holds the bucket name and object key.
+[Express](../../server/src/api.js) checks the drawer, ended round, successful guess and one-link-per-turn rule in Redis. It signs a five-minute S3 PUT with `image/png`, `If-None-Match: *` to prevent replacement, and these metadata headers.
 
-**Steps:**
-1. Check that the key is a PNG under `artwork/`. Skip anything else.
-2. Read the object's metadata with `head_object`. The game server sets three metadata values when it issues the upload link: `word`, `drawer` and `code`.
-3. If a value is missing, skip the item and log a warning. Bad uploads are not retried forever.
-4. Write one item to the DynamoDB table `teayrub-gallery`:
-   - `pk` = `gallery` (partition key, so the newest items can be listed together)
-   - `ts` = the time in milliseconds (sort key)
-   - `key`, `url`, `word`, `drawer`, `code`
-5. Return how many items were written.
+| S3 metadata | Signed value |
+| :--- | :--- |
+| `word`, `drawer`, `code` | Server-side game values encoded as UTF-8 then Base64 for Khmer and other Unicode text |
+| `gallery-writer` | Plain `server` or `lambda`, selected at presign time |
 
-**Data design:** the gallery table already exists in Terraform with partition key `pk` and sort key `ts`. The website reads the newest items with a query on `pk = gallery`.
+The [browser](../../web/app.js) sends the returned headers unchanged. Redis retains the owner with the upload metadata for 600 seconds, so a flag change cannot redirect a pending confirmation.
 
-**Permissions (least privilege):**
-- Read-only access to the artwork bucket (`s3:GetObject`, `s3:ListBucket`) for `head_object`.
-- `dynamodb:PutItem` on the `teayrub-gallery` table only.
-- CloudWatch Logs write access.
+- **Default AWS flow** — The browser confirms after PUT. The [server writer](../../server/src/store.js) commits the transaction before deleting Redis metadata. A failed write can be retried within the remaining TTL. Legacy Redis entries without an owner follow this path.
+- **Lambda flow** — Requires `S3_BUCKET`, `USE_DYNAMO=true` and `GALLERY_LAMBDA_ENABLED=true`. The browser receives `confirmRequired: false`. Confirmation from an older browser returns success without writing.
+- **Local development** — Disk upload and confirmation stay enabled. Redis adds the item and consumes the pending metadata in one Lua script.
 
-**Settings:**
-- Runtime: Python 3.12.
-- Memory: 128 MB. Timeout: 10 seconds. The work is one metadata read and one write.
-- Environment variables: `GALLERY_TABLE` and `PUBLIC_PREFIX`.
+### Trigger and processing
 
-**Failure handling:**
-- A transient AWS error raises an exception, so Lambda retries the event.
-- A bad or incomplete upload is skipped, so it does not loop.
-- Writes are keyed by the object key, so a retry does not create a second item for the same drawing.
+1. Configure `s3:ObjectCreated:Put` for prefix `artwork/` and suffix `.png`. Ignore S3 test notifications. For each record, verify the source, PUT event, expected bucket and timezone-aware event time.
+2. URL-decode the key and check the server filename format, for example `artwork/ABCDE-0-abcd1234.png`.
+3. Use `HeadObject`. Only explicit `gallery-writer=lambda` uploads qualify. Require `image/png`, more than eight bytes and at most 2 MiB. Decode and validate all three fields and match the room code to the filename.
+4. Read bytes 0–7 with `GetObject` to check the PNG signature. This check cannot detect all corrupt images.
+5. Commit the transaction and report counts for written, duplicate and skipped records. Log reasons without words, names, signed URLs or raw events.
 
-**Tests:**
-- A PNG upload with full metadata creates one gallery item.
-- A non-PNG file is skipped.
-- A PNG with missing metadata is skipped and logged.
-- A second event for the same object does not write a duplicate.
+### DynamoDB design and retries
 
-**Monitoring:** CloudWatch Logs for each run, and an alarm on the function's `Errors` metric.
+Both AWS writers use `TransactWriteItems` with two conditional puts in the [existing gallery table](../../infra/data.tf). Each put requires `attribute_not_exists(pk)` at its full primary key.
 
-![gallery-writer flow](images/gallery-writer-flow.svg)
+| Item | `pk` (String) | `ts` (Number) | Other attributes |
+| :--- | :--- | :--- | :--- |
+| Deduplication marker | `artwork#<decoded object key>` | 0 | `galleryTs` |
+| Gallery record | `gallery` | Unix milliseconds | `key`, `url`, `word`, `drawer`, `code` |
 
-The function code is in `lambda/gallery-writer/lambda_function.py`.
+Lambda starts with S3 `eventTime`, so a delayed notification keeps its upload time. The fallback uses confirmation time. The newest-first `listArtworks()` query reads only `pk = gallery`. The [CloudFront route](../../infra/cdn.tf) serves `/artwork/*`.
+
+- An existing marker makes a replay a successful no-op. Atomic writes prevent concurrent invocations from committing two rows for one key.
+- An occupied gallery timestamp advances the candidate by one millisecond. A transaction conflict retries the same candidate with randomized backoff. Each write has ten attempts.
+- With incomplete cancellation details, strongly consistent `GetItem` reads check the marker and, if needed, the timestamp. Reads only diagnose a failed transaction. Every retry still checks both conditions.
+- Invalid input is skipped. Exhausted attempts, temporary service failures and unexplained cancellations raise errors. Replaying a partially completed batch preserves earlier successes.
+
+### Planned AWS permissions and settings
+
+Use Python 3.12, 128 MB and a 10-second initial timeout. Set `ARTWORK_BUCKET`, `GALLERY_TABLE` and `PUBLIC_PREFIX=/`. Measure duration before tuning.
+
+| Permission | Scope |
+| :--- | :--- |
+| `s3:GetObject` | `arn:aws:s3:::<artwork-bucket>/artwork/*` for HEAD and ranged GET. No bucket listing. |
+| `dynamodb:PutItem` | Gallery table ARN only, conditioned on `dynamodb:EnclosingOperation = TransactWriteItems` |
+| `dynamodb:GetItem` | Same table for cancellation diagnosis |
+| `logs:CreateLogStream`, `logs:PutLogEvents` | Streams in the function's pre-created CloudWatch log group |
+
+The [transaction permissions](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html) cover both puts. Separately, the [function policy](https://docs.aws.amazon.com/lambda/latest/dg/permissions-function-services.html) grants `lambda:InvokeFunction` to `s3.amazonaws.com` only for the exact bucket ARN (`AWS:SourceArn`) and owning account ID (`AWS:SourceAccount`).
+
+### Local test results
+
+Run from the repository root with the server dependencies installed.
+
+| Command | Result |
+| :--- | :--- |
+| `python -B -m unittest discover -s lambda/gallery-writer/tests -v` | 17 passed on Python 3.13 |
+| `node --test server/tests/artwork.test.js` | 8 passed on Node 24 |
+
+The tests use simulated AWS storage and Redis, real Express routes and offline AWS signing with dummy credentials. They cover concurrent duplicates, collisions, missing cancellation reasons, partial replay, invalid uploads, Khmer text, authorization, confirmation failures and rollback. Edge also passed three mocked browser upload checks for server, Lambda and legacy responses.
 
 ## 3. Open points
 
-- **Who writes the metadata:** the game server currently writes the gallery record after a separate "confirm" call. For this design the server must set the `word`, `drawer` and `code` metadata on the presigned upload link, and the confirm call can then be removed.
-- **Deployment:** the function still needs its Terraform resources (the S3 trigger, the IAM role and the function itself).
-- **Testing:** this plan describes the tests. They have not been run yet.
+### Deployment and rollback
+
+1. Release the updated frontend and all ECS tasks with `GALLERY_LAMBDA_ENABLED=false`. Retire old server code before enabling Lambda ownership.
+2. Provision the Lambda package, execution role, log group and invocation permission in Terraform. Keep the S3 notification and ECS flag off.
+3. Configure the SQS on-failure destination and queue permissions below. Set up CloudWatch monitoring for Lambda errors, throttles, duration and logged outcomes, plus alarms for failed deliveries and queued events.
+4. In a test environment, verify that a failed invocation reaches SQS after retries, triggers an alarm and can be replayed safely. Test the filtered S3 notification, CORS, signed PUTs, overwrite rejection, metadata round trips, concurrent writes and CloudFront gallery reads. No live AWS tests have run.
+5. Once monitoring and recovery are verified in production, enable the filtered S3 notification, then set `GALLERY_LAMBDA_ENABLED=true` on ECS. To roll back, disable the flag for new uploads and keep Lambda and recovery active until pending uploads, retries and replays finish.
+
+### Planned failed-event recovery
+
+By default, [asynchronous Lambda invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html) retries function errors twice, after one and two minutes. Throttling and system errors use backoff for up to six hours by default.
+
+Plan an [on-failure destination](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html) using a standard SQS queue. Grant `sqs:SendMessage` only on that queue. Alarm on `DestinationDeliveryFailures`, visible messages and the age of the oldest message.
+
+For manual recovery, investigate and fix the cause, then invoke the handler with the original S3 event from the message's `requestPayload`. Verify the gallery records and logs before deleting the SQS message. Keep the original keys and event times so existing markers safely absorb repeated deliveries. Recover promptly because S3 expires artwork after 60 days.

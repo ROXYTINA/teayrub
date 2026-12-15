@@ -1,77 +1,157 @@
-"""Gallery writer: an event-driven function for TeayRub.
+"""Index Lambda-owned artwork after an S3 PUT. No game server or Redis access."""
 
-Trigger: an S3 "object created" event on the artwork bucket (a player uploaded a drawing).
-Action:  read the drawing's metadata and write one gallery record to DynamoDB.
-
-The game server uploads a drawing with a presigned PUT URL that carries the word, drawer
-and room code as S3 user metadata (x-amz-meta-word, x-amz-meta-drawer, x-amz-meta-code).
-This function reads that metadata, so it never has to call the game servers or Redis.
-"""
-
+import base64
 import logging
 import os
+import random
+import re
 import time
+from datetime import datetime, timezone
 from urllib.parse import unquote_plus
 
 import boto3
 from botocore.exceptions import ClientError
 
-logger = logging.getLogger()
+logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
+ARTWORK_BUCKET = os.environ["ARTWORK_BUCKET"]
 GALLERY_TABLE = os.environ.get("GALLERY_TABLE", "teayrub-gallery")
-PUBLIC_PREFIX = os.environ.get("PUBLIC_PREFIX", "/")  # CloudFront serves the artwork bucket at this path
+PUBLIC_PREFIX = os.environ.get("PUBLIC_PREFIX", "/").rstrip("/") + "/"
+KEY = re.compile(r"artwork/([A-Z2-9]{5})-(?:0|[1-9][0-9]*)-[0-9a-f]{8}\.png")
+PNG = b"\x89PNG\r\n\x1a\n"
+MAX_ATTEMPTS = 10
 
 s3 = boto3.client("s3")
-dynamodb = boto3.resource("dynamodb")
-table = dynamodb.Table(GALLERY_TABLE)
+ddb = boto3.client("dynamodb")
+
+
+def parse_record(record):
+    if record["eventSource"] != "aws:s3" or record["eventName"] != "ObjectCreated:Put":
+        raise ValueError
+    source = record["s3"]
+    if source["bucket"]["name"] != ARTWORK_BUCKET:
+        raise ValueError
+    key = unquote_plus(source["object"]["key"], errors="strict")
+    match = KEY.fullmatch(key)
+    if not match:
+        raise ValueError
+    event_time = datetime.fromisoformat(record["eventTime"])
+    if event_time.tzinfo is None:
+        raise ValueError
+    delta = event_time - datetime(1970, 1, 1, tzinfo=timezone.utc)
+    ts = (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
+    return key, match[1], ts
+
+
+def read_artwork(key, code):
+    head = s3.head_object(Bucket=ARTWORK_BUCKET, Key=key)
+    meta = head.get("Metadata", {})
+    if meta.get("gallery-writer") != "lambda":
+        logger.info("Skipped upload without Lambda ownership")
+        return None
+    if (head.get("ContentType") != "image/png"
+            or not len(PNG) < head.get("ContentLength", 0) <= 2 * 1024 * 1024):
+        logger.warning("Skipped invalid content type or size")
+        return None
+    try:
+        fields = {name: base64.b64decode(meta[name], validate=True).decode("utf-8")
+                  for name in ("word", "drawer", "code")}
+        if fields["code"] != code or any(not v.strip() for v in fields.values()):
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        logger.warning("Skipped invalid artwork metadata")
+        return None
+
+    response = s3.get_object(Bucket=ARTWORK_BUCKET, Key=key, Range="bytes=0-7")
+    body = response["Body"]
+    try:
+        if body.read() != PNG:
+            logger.warning("Skipped invalid PNG signature")
+            return None
+    finally:
+        body.close()
+    return fields
+
+
+def cancellation_reason(error, marker, slot):
+    # The order matches TransactItems. Some SDK responses omit one or both reasons.
+    reasons = error.response.get("CancellationReasons") or []
+    codes = [r.get("Code") if isinstance(r, dict) else None for r in reasons]
+    if len(codes) == 2 and all(codes) and codes != ["None", "None"]:
+        if codes[0] == "ConditionalCheckFailed":
+            return "duplicate"
+        if "TransactionConflict" in codes:
+            return "conflict"
+        if codes == ["None", "ConditionalCheckFailed"]:
+            return "collision"
+        return "unknown"
+
+    # Diagnose a cancellation only. A read never authorizes an unconditional write.
+    if ddb.get_item(TableName=GALLERY_TABLE, Key=marker, ConsistentRead=True).get("Item"):
+        return "duplicate"
+    if "TransactionConflict" in codes:
+        return "conflict"
+    if any(c not in (None, "None", "ConditionalCheckFailed") for c in codes):
+        return "unknown"
+    if ddb.get_item(TableName=GALLERY_TABLE, Key=slot, ConsistentRead=True).get("Item"):
+        return "collision"
+    return "unknown"
+
+
+def write_artwork(key, ts, fields):
+    marker = {"pk": {"S": f"artwork#{key}"}, "ts": {"N": "0"}}
+    values = {name: {"S": value} for name, value in fields.items()}
+    values.update(key={"S": key}, url={"S": PUBLIC_PREFIX + key})
+
+    for attempt in range(MAX_ATTEMPTS):
+        slot = {"pk": {"S": "gallery"}, "ts": {"N": str(ts)}}
+        items = [{**marker, "galleryTs": slot["ts"]}, {**slot, **values}]
+        try:
+            ddb.transact_write_items(TransactItems=[
+                {"Put": {"TableName": GALLERY_TABLE, "Item": item,
+                         "ConditionExpression": "attribute_not_exists(pk)"}}
+                for item in items
+            ])
+            return "written"
+        except ClientError as error:
+            code = error.response["Error"]["Code"]
+            if code == "TransactionCanceledException":
+                reason = cancellation_reason(error, marker, slot)
+            elif code == "TransactionConflictException":
+                reason = "conflict"
+            else:
+                raise
+            if reason == "duplicate":
+                return reason
+            if reason == "collision":
+                ts += 1
+            elif reason == "conflict":
+                time.sleep(random.uniform(0, min(0.2, 0.01 * 2**attempt)))
+            else:
+                raise
+    raise RuntimeError(f"Gallery transaction exhausted {MAX_ATTEMPTS} attempts ({reason})")
 
 
 def lambda_handler(event, context):
-    """Handle one or more S3 records and return how many gallery items were written."""
-    written = 0
-    for record in event.get("Records", []):
-        bucket = record["s3"]["bucket"]["name"]
-        key = unquote_plus(record["s3"]["object"]["key"])
+    counts = {"written": 0, "duplicate": 0, "skipped": 0}
+    if isinstance(event, dict) and event.get("Event") == "s3:TestEvent":
+        logger.info("Received S3 test notification")
+        return counts
+    if not isinstance(event, dict) or not isinstance(event.get("Records"), list):
+        logger.warning("Skipped invalid event")
+        return {**counts, "skipped": 1}
 
-        if not key.startswith("artwork/") or not key.lower().endswith(".png"):
-            logger.info("Skipping %s: not a PNG drawing", key)
+    for record in event["Records"]:
+        try:
+            key, code, ts = parse_record(record)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            logger.warning("Skipped malformed or unexpected S3 record")
+            counts["skipped"] += 1
             continue
-
-        metadata = read_metadata(bucket, key)
-        if metadata is None:
-            continue
-
-        item = {
-            "pk": "gallery",  # the table's partition key, used to list the newest first
-            "ts": int(time.time() * 1000),
-            "key": key,
-            "url": f"{PUBLIC_PREFIX}{key}",
-            "word": metadata["word"],
-            "drawer": metadata["drawer"],
-            "code": metadata["code"],
-        }
-        table.put_item(Item=item)
-        written += 1
-        logger.info("Gallery item written for %s (word=%s)", key, metadata["word"])
-
-    return {"written": written}
-
-
-def read_metadata(bucket, key):
-    """Return the word, drawer and room code stored with the object, or None if they are missing."""
-    try:
-        head = s3.head_object(Bucket=bucket, Key=key)
-    except ClientError as err:
-        # Re-raise so Lambda retries the event (for example on a throttling error).
-        logger.error("Could not read metadata for %s: %s", key, err)
-        raise
-
-    meta = head.get("Metadata", {})
-    required = ("word", "drawer", "code")
-    missing = [name for name in required if not meta.get(name)]
-    if missing:
-        # Bad or incomplete uploads are skipped, not retried forever.
-        logger.warning("Skipping %s: missing metadata %s", key, ", ".join(missing))
-        return None
-    return {name: meta[name][:100] for name in required}
+        # Let service errors escape. A retry can safely replay the whole batch.
+        fields = read_artwork(key, code)
+        outcome = write_artwork(key, ts, fields) if fields else "skipped"
+        counts[outcome] += 1
+    logger.info("Gallery batch %s", counts)
+    return counts

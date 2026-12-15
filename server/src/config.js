@@ -15,6 +15,7 @@ export const config = {
   useDynamo: env.USE_DYNAMO === 'true',
   tablePrefix: env.TABLE_PREFIX || 'teayrub',
   s3Bucket: env.S3_BUCKET || '',
+  galleryLambdaEnabled: env.GALLERY_LAMBDA_ENABLED === 'true',
   cwMetrics: env.CW_METRICS === 'true',
   dataDir: env.DATA_DIR || path.join(os.tmpdir(), 'teayrub'),
   webDir: env.WEB_DIR || path.resolve(here, '../../web'),

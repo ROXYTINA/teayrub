@@ -277,9 +277,13 @@ async function uploadArtwork() {
     const p = await api('/api/artwork/presign', { code: S.code, playerId });
     const res = await fetch(p.uploadUrl, { method: 'PUT', headers: p.headers, body: blob }); // straight to S3
     if (!res.ok) throw new Error('upload failed');
-    await api('/api/artwork/confirm', { key: p.key });
-    sys('Your drawing was saved to the Hall of Fame.', 'ok');
-  } catch (e) { console.warn('artwork upload skipped:', e.message); }
+    if (p.confirmRequired !== false) {
+      await api('/api/artwork/confirm', { key: p.key });
+      sys('Your drawing was saved to the Hall of Fame.', 'ok');
+    } else {
+      sys('Your drawing was uploaded for the Hall of Fame.', 'ok');
+    }
+  } catch { console.warn('artwork upload skipped'); }
 }
 
 // ------------------------------------------------------------------ canvas
