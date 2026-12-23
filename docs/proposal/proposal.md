@@ -6,8 +6,6 @@
 - **Report written by:** TEK CHANSETHA and TAK TOEK (proposed)
 - **Date:** 23 December 2026
 
-**Incomplete draft.** AWS Academy Learner Lab, `us-east-1`. Deployment and cloud tests pending.
-
 ## 1. The problem and the users
 
 Classmates on phones and laptops race to guess what a friend draws. Players on different servers need the same strokes, timer and scores. Shared room state lets another server replay the drawing after a disconnect.
@@ -35,6 +33,8 @@ Classmates on phones and laptops race to guess what a friend draws. Players on d
 
 ![Architecture diagram](../architecture/architecture.svg)
 
+The diagram shows the proposed AWS Academy Learner Lab deployment in `us-east-1`. The `team2-*` labels identify diagram blocks. [Terraform](../../infra/variables.tf) currently defaults to the `teayrub` project in `ap-southeast-1`. We have yet to deploy and test the design in AWS.
+
 ### How a request moves through it
 
 1. `team2-players` reach `team2-cdn` over HTTPS for the private `team2-web` site and `team2-artwork` images at `/artwork/*`.
@@ -43,11 +43,13 @@ Classmates on phones and laptops race to guess what a friend draws. Players on d
 4. `team2-game-b` subscribes and returns a snapshot via the shared Redis primary endpoint, initially `team2-redis-a`.
 5. `team2-game-a` saves and publishes the drawer's `stroke` in Redis. `team2-game-b` relays it to the player's canvas.
 
-**Event flow.** At `POST /api/artwork/presign`, Game checks the drawer, ended turn and correct guess. Redis reserves one link per room, match and turn. The browser uploads a PNG directly to `team2-artwork` via a five-minute signed PUT. Filtered `s3:ObjectCreated:Put` events (`artwork/` prefix, `.png` suffix) would invoke `team2-writer` asynchronously. It validates the object, PNG signature and metadata including `gallery-writer=lambda`, then conditionally writes one gallery row and object-key marker together in `team2-tables`. Exhausted retries send failure records to `team2-failures`.
+**Event flow.** At `POST /api/artwork/presign`, Game verifies that the drawer is uploading after a turn with a correct guess. Redis reserves one link per room, match and turn. The browser uploads a PNG directly to `team2-artwork` via a five-minute signed PUT.
 
-**Proposed split.** `team2-alb` routes `GET /api/leaderboard` and `GET /api/gallery` to `team2-results` for reads from `team2-tables`. Game keeps other routes and score writes.
+In the proposed deployment, filtered `s3:ObjectCreated:Put` events (`artwork/` prefix, `.png` suffix) would invoke `team2-writer` asynchronously. The handler checks the object, PNG signature and metadata including `gallery-writer=lambda`, then conditionally writes one gallery row and object-key marker together in `team2-tables`. After retries run out, Lambda would send failure records to the planned SQS queue, `team2-failures`.
 
-**Current code.** One service handles REST and WebSockets. Results UI reads are pending. With the Lambda flag off, Game writes gallery entries on `POST /api/artwork/confirm` by default. The [Lambda plan](../lambda/lambda-plan.md) reports simulated tests. After live recovery and monitoring checks, we would enable notifications before setting `GALLERY_LAMBDA_ENABLED=true` with `S3_BUCKET` and `USE_DYNAMO=true`. Signing selects one writer. Lambda uploads skip confirmation.
+**Current implementation.** [Terraform](../../infra/app.tf) defines one ECS service for REST and WebSockets. Game writes gallery entries on `POST /api/artwork/confirm` by default. The [Lambda plan](../lambda/lambda-plan.md) reports local tests with simulated AWS services. We plan to configure and test S3 notifications, monitoring and failure recovery before enabling `GALLERY_LAMBDA_ENABLED=true` with `S3_BUCKET` and `USE_DYNAMO=true`. Uploads assigned to Lambda at signing skip confirmation.
+
+**Proposed split.** The [Game API](../../server/src/api.js) already handles `GET /api/leaderboard` and `GET /api/gallery`. We plan to connect the UI to these endpoints and route both reads through `team2-alb` to a separate Results service, `team2-results`, backed by `team2-tables`. Game would keep the other routes and score writes.
 
 ### Design decisions
 
@@ -59,7 +61,7 @@ Classmates on phones and laptops race to guess what a friend draws. Players on d
 
 ### If one Availability Zone fails
 
-Losing `us-east-1a` interrupts `team2-results` in `team2-app-a`, NAT egress and the Redis primary. The ALB still reaches `team2-game-b` in `us-east-1b`, but play may pause during Redis recovery and reconnects. Terraform requests automatic failover to `team2-redis-b` if permitted.
+In the proposed layout, losing `us-east-1a` interrupts `team2-results` in `team2-app-a`, NAT egress and the Redis primary. The ALB still reaches `team2-game-b` in `us-east-1b`, but play may pause during Redis recovery and reconnects. [Terraform](../../infra/data.tf) requests automatic failover to the replica shown as `team2-redis-b` if the lab permits it.
 
 ## 4. AWS services
 
@@ -79,7 +81,7 @@ Losing `us-east-1a` interrupts `team2-results` in `team2-app-a`, NAT egress and 
 
 ## 5. Cost estimate
 
-Our `us-east-1` month includes five four-hour sessions (60 task-hours, 40 Redis node-hours) and 730 network hours.
+We propose five four-hour sessions in `us-east-1` for a total of 60 Fargate task-hours and 40 Redis node-hours. The calculator shows what happens if the network stays up for all 730 hours of the month.
 
 - **Shared link to the estimate:** [TeayRub demo in AWS Pricing Calculator](https://calculator.aws/#/estimate?id=56857dde686a19c077b07340d308033e9fe4e048)
 - **Monthly total (USD):** **$64.49**, $0.00 upfront. This exceeds the $50 per Learner Lab account by $14.49.
@@ -93,24 +95,23 @@ Our `us-east-1` month includes five four-hour sessions (60 task-hours, 40 Redis 
 
 ![Pricing Calculator estimate summary](images/01-cost-estimate.png)
 
-**With cleanup, we project $5.91 per month.** At 20 network hours with unchanged traffic and byte-based ALB usage, VPC drops to $1.43 and the ALB to $0.61. The remaining $3.87 includes Fargate, two `cache.t4g.micro` nodes, DynamoDB, S3, ECR, CloudWatch and CloudFront. Lambda and SQS round to $0.00. Actual spending is unmeasured.
+**Proposed session budget.** We estimate **$5.91 for the month** if we limit network runtime to 20 hours including setup and teardown. This manual estimate assumes the same traffic and byte-based ALB usage. VPC costs fall to $1.43 and the ALB to $0.61. The remaining $3.87 includes Fargate, two `cache.t4g.micro` nodes, DynamoDB, S3, ECR, CloudWatch and CloudFront. Lambda and SQS round to $0.00. We have yet to measure actual spending.
 
 We assume CloudFront covers 10 GB and 10,000 viewer requests. Exclusions include tax, support, domains, extra scaling, unplanned backups, cross-zone charges and excess transfers.
 
-**Budget and cleanup.** Closing the browser leaves idle resources billable.
+**Session cleanup.** The infrastructure lead would check remaining credit before each session and shorten or skip the session if needed. Each four-hour window includes time to save evidence and required data, then complete these steps.
 
-- [ ] Check credit before each session, including setup and teardown. Shorten or skip sessions if needed.
-- [ ] Save data and evidence. Disable scaling, set project ECS services to zero and verify tasks stopped.
-- [ ] Delete the project ALB, NAT gateway and unneeded Redis deployment. Release unused public IPs.
-- [ ] Review remaining storage, logs, metrics and snapshots.
+1. Disable scaling for the demo, set the desired count of each project ECS service to zero and verify that all tasks have stopped.
+2. Delete the demo ALB, NAT gateway and Redis deployment. Release unused project Elastic IP addresses.
+3. Verify that deletion is complete and review charges for retained storage, logs, metrics and snapshots before ending the lab.
 
 ## 6. Team and roles
 
-Roles match the portal. Proposed technical contributors are TANG NAKRY, SRENG SOPHEAKANHA and SOK SANA.
+TEK CHANSETHA leads Team 2 and submits the team’s work. The first three columns match the course portal. The last two show proposed component ownership and backup assignments.
 
 | Member | Student ID | Role | Owns in the diagram | Backup for |
 |---|---|---|---|---|
-| TEK CHANSETHA | e20220186 | Infrastructure | Lead, submission, `team2-vpc`, `team2-alb`, `team2-nat`, ECS, IAM, budget | TAK TOEK (docs, CI/CD, submission prep) |
+| TEK CHANSETHA | e20220186 | Infrastructure | `team2-vpc`, `team2-alb`, `team2-nat`, ECS, IAM, budget | TAK TOEK (docs, CI/CD, submission prep) |
 | TANG NAKRY | e20220304 | Backend | Live gameplay on both Game tasks and Redis nodes | SRENG SOPHEAKANHA (Results, database, Lambda) |
 | SRENG SOPHEAKANHA | e20220477 | Infrastructure | Results and storage, `team2-results`, `team2-tables`, `team2-artwork`, `team2-writer`, `team2-failures` | TANG NAKRY (Game, WebSockets, Redis) |
 | SOK SANA | e20220671 | Frontend | Lobby, canvas and gallery on `team2-web` via `team2-cdn` | TEK CHANSETHA (frontend deployment, S3, CloudFront) |
@@ -130,7 +131,7 @@ Any redesign needs a matching SVG, read-only link and estimate.
 
 ## 8. Plan until the next milestone
 
-Proposed internal dates are in December 2026.
+The proposed milestones run from 24 to 29 December 2026.
 
 | Task | Owner | Done when | Due |
 |---|---|---|---|
@@ -143,20 +144,6 @@ Proposed internal dates are in December 2026.
 
 In Week 16 we aim to measure p95 stroke latency for up to 320 clients in 40 rooms.
 
-## AI note (optional)
+## AI note
 
 Codex helped draft this report and checked the cost calculations against the screenshot and service totals.
-
----
-
-**Pending team approval.** The proposed authors, contributors, backups and internal dates await confirmation. Week 12 is due 23 December 2026 at 23:59 Cambodia time.
-
-## Before the leader sends
-
-- [ ] The read-only Archboard link opens in a private window without signing in and shows the same version as the SVG.
-- [ ] The diagram was exported from the editor with **Export SVG picture** and is at `docs/architecture/architecture.svg`.
-- [ ] The SVG reopens in Archboard with editable blocks. The network, compute, data and event paths match our report.
-- [ ] GitHub shows the diagram and cost screenshot. Explore the diagram opens in the course workspace.
-- [ ] **Check the repository** on the course website shows every file as **Ready**.
-- [ ] Every member has read this report and agrees with it.
-- [ ] The reviewed pull request is merged. The leader will send the latest commit.
